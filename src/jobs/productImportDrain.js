@@ -194,26 +194,26 @@ async function persistExtractedUnit(batch, rawItems, globalIndexToUrl, { inputTo
     })),
   }));
 
-  if (batch.conversationId) {
-    try {
-      const cost = computeCost({ inputTokens, outputTokens });
-      await prisma.agentUsage.create({
-        data: {
-          conversationId: batch.conversationId,
-          productImportBatchId: batch.id,
-          agentName: "SUPPLIER_BULK_IMPORT",
-          model: EXTRACT_MODEL,
-          inputTokens,
-          outputTokens,
-          costUsd: cost.usd,
-          costInr: cost.inr,
-          toolCallCount: 1,
-          outcome: items.length > 0 ? "extracted" : "no_items_found",
-        },
-      });
-    } catch (err) {
-      console.error(`[job] productImportDrain: AgentUsage log failed for batch ${batch.id} extraction:`, err.message);
-    }
+  // Logged for every batch. conversationId is null for a batch staff
+  // uploaded from the dashboard — the cost is keyed by productImportBatchId.
+  try {
+    const cost = computeCost({ inputTokens, outputTokens });
+    await prisma.agentUsage.create({
+      data: {
+        conversationId: batch.conversationId || null,
+        productImportBatchId: batch.id,
+        agentName: "SUPPLIER_BULK_IMPORT",
+        model: EXTRACT_MODEL,
+        inputTokens,
+        outputTokens,
+        costUsd: cost.usd,
+        costInr: cost.inr,
+        toolCallCount: 1,
+        outcome: items.length > 0 ? "extracted" : "no_items_found",
+      },
+    });
+  } catch (err) {
+    console.error(`[job] productImportDrain: AgentUsage log failed for batch ${batch.id} extraction:`, err.message);
   }
 
   const supplierBrands = batch.Supplier?.brands || [];
@@ -545,26 +545,25 @@ async function processItem(item, batch) {
       variantValues: variantValuesNeedingImage,
     });
 
-    if (batch.conversationId) {
-      const foundAnyImage = research.imageUrl || Object.values(research.variantImages).some(Boolean);
-      try {
-        await prisma.agentUsage.create({
-          data: {
-            conversationId: batch.conversationId,
-            productImportBatchId: batch.id,
-            agentName: "SUPPLIER_BULK_IMPORT",
-            model: research.model,
-            inputTokens: research.usage.inputTokens,
-            outputTokens: research.usage.outputTokens,
-            costUsd: research.cost.usd,
-            costInr: research.cost.inr,
-            toolCallCount: 1,
-            outcome: research.specs || foundAnyImage ? "researched" : "no_result",
-          },
-        });
-      } catch (err) {
-        console.error(`[job] productImportDrain: AgentUsage log failed for item ${item.id}:`, err.message);
-      }
+    // Logged for every batch, dashboard uploads included (null conversationId).
+    const foundAnyImage = research.imageUrl || Object.values(research.variantImages).some(Boolean);
+    try {
+      await prisma.agentUsage.create({
+        data: {
+          conversationId: batch.conversationId || null,
+          productImportBatchId: batch.id,
+          agentName: "SUPPLIER_BULK_IMPORT",
+          model: research.model,
+          inputTokens: research.usage.inputTokens,
+          outputTokens: research.usage.outputTokens,
+          costUsd: research.cost.usd,
+          costInr: research.cost.inr,
+          toolCallCount: 1,
+          outcome: research.specs || foundAnyImage ? "researched" : "no_result",
+        },
+      });
+    } catch (err) {
+      console.error(`[job] productImportDrain: AgentUsage log failed for item ${item.id}:`, err.message);
     }
 
     // Copy every image research found into our own storage before Shopify
@@ -809,7 +808,11 @@ async function finalizeBatchIfComplete(batchId) {
     console.error(`[job] productImportDrain: digest email failed for batch ${batchId}:`, err.message);
   }
 
-  if (supplier) {
+  // Only a batch the supplier started from their WhatsApp chat gets a
+  // WhatsApp reply. A dashboard upload (no conversationId) was started by
+  // staff — the supplier never sent anything, so a "your list is done"
+  // message would come out of nowhere. Staff get the digest email above.
+  if (supplier && updated.conversationId) {
     try {
       await sendBulkImportCompletionMessage({
         supplier,

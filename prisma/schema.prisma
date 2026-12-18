@@ -127,7 +127,9 @@ model Conversation {
 // this repo's cross-repo duplication convention.
 model AgentUsage {
   id             String   @id @default(dbgenerated("(gen_random_uuid())::text"))
-  conversationId String
+  // Null for bulk imports started from the staff dashboard (no WhatsApp
+  // conversation exists) — cost is still tracked per productImportBatchId.
+  conversationId String?
   agentName      String   @default("unknown")
   inputTokens    Int      @default(0)
   outputTokens   Int      @default(0)
@@ -138,7 +140,7 @@ model AgentUsage {
   createdAt      DateTime @default(now()) @db.Timestamptz(6)
   model          String?
 
-  conversation   Conversation @relation(fields: [conversationId], references: [id])
+  conversation   Conversation? @relation(fields: [conversationId], references: [id])
 
   // SUPPLIER_BULK_IMPORT rows only — conversationId is the supplier's one
   // ongoing WhatsApp thread, shared across every batch that supplier ever
