@@ -25,9 +25,22 @@
 const { prisma } = require("../lib/prisma");
 const { writeAvailabilityToShopify } = require("../lib/shopifyInventory");
 
-// Placeholder default — TTL per product category is still an open
-// decision (plan §11.5). 168h = 7 days.
+// Default for how long a stock confirmation stays valid (168h = 7 days
+// unless env AVAILABILITY_TTL_HOURS says otherwise). A supplier can have
+// their own (Supplier.stockConfirmationDays) — see ttlHoursForSupplier.
 const DEFAULT_TTL_HOURS = Number(process.env.AVAILABILITY_TTL_HOURS || 168);
+
+/**
+ * TTL to pass to setAvailability for a confirmation from this supplier:
+ * their own stockConfirmationDays when staff set one, else undefined
+ * (setAvailability then uses the global default).
+ * @param {{stockConfirmationDays?: number|null}|null|undefined} supplier
+ * @returns {number|undefined}
+ */
+function ttlHoursForSupplier(supplier) {
+  const days = supplier?.stockConfirmationDays;
+  return Number.isInteger(days) && days > 0 ? days * 24 : undefined;
+}
 
 function invalidateProductCache(_variantId) {
   // TODO (module 3, lives in golfcare-backend): bust the Sales Agent's
@@ -196,4 +209,4 @@ async function setAvailability({
   return { ...availabilityState, shopifySynced: shopifyResult.ok };
 }
 
-module.exports = { setAvailability };
+module.exports = { setAvailability, ttlHoursForSupplier };

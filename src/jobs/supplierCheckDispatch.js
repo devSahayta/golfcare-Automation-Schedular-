@@ -24,6 +24,13 @@
 //      redundant second message, the exact problem this replaces.
 //   3. Reminders (2h) / timeouts (24h) for checks nobody's answered yet.
 //
+// Each of the three supplier-facing messages above can be switched off per
+// supplier from the Suppliers screen (Supplier.sendScheduledCheckins /
+// sendStaleDigest / sendCheckinReminders) — e.g. a supplier who's away or
+// asked not to be messaged for a while — without deactivating them.
+// Timeouts still run for an open check with reminders off: that only
+// changes our own records and alerts staff, nothing goes to the supplier.
+//
 // WhatsApp window rule (already documented in lib/samvaadik/adapter.js):
 // a business-initiated conversation can only ever be OPENED with an
 // approved template, never free text — and a template send does NOT
@@ -112,6 +119,7 @@ async function dispatchCadenceChecks() {
   const suppliers = await prisma.supplier.findMany({
     where: {
       isActive: true,
+      sendScheduledCheckins: true,
       checkCadence: { in: ["DAILY", "WEEKLY"] },
       checkHour: hour,
     },
@@ -214,7 +222,7 @@ async function dispatchOnDemandChecks() {
   if (hour !== ON_DEMAND_DIGEST_HOUR) return 0;
 
   const suppliers = await prisma.supplier.findMany({
-    where: { isActive: true, checkCadence: "WEEKLY" },
+    where: { isActive: true, sendStaleDigest: true, checkCadence: "WEEKLY" },
   });
 
   let dispatched = 0;
@@ -327,6 +335,9 @@ async function sendRemindersAndTimeouts() {
 
     const alreadyReminded = Boolean(check.rawReplies?.reminderSentAt);
     if (alreadyReminded) continue;
+    // Staff switched reminders off for this supplier (or deactivated them
+    // after this check went out) — let the check run to its timeout.
+    if (!check.Supplier?.isActive || check.Supplier.sendCheckinReminders === false) continue;
 
     try {
       await sendCheckinOpener(check.Supplier, (check.items || []).length, { isReminder: true });

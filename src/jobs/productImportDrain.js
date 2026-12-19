@@ -26,7 +26,7 @@ const cron = require("node-cron");
 const crypto = require("crypto");
 const axios = require("axios");
 const { prisma } = require("../lib/prisma");
-const { setAvailability } = require("../services/availabilityService");
+const { setAvailability, ttlHoursForSupplier } = require("../services/availabilityService");
 const { findExistingCatalogMatch, findPendingDraftMatch } = require("../lib/productCatalogMatch");
 const { broadTagFor } = require("../lib/shopifyTaxonomy");
 const { researchProductSpecs } = require("../lib/claude/researchProductSpecs");
@@ -495,12 +495,17 @@ async function processItem(item, batch) {
         data: { lastConfirmedStatus: "IN_STOCK", lastConfirmedAt: new Date() },
       });
       if (supplierProduct.isPrimary && supplierProduct.variantId) {
+        const supplier = await prisma.supplier.findUnique({
+          where: { id: batch.supplierId },
+          select: { stockConfirmationDays: true },
+        });
         await setAvailability({
           variantId: supplierProduct.variantId,
           productId: supplierProduct.productId,
           status: "IN_STOCK",
           source: "SUPPLIER_CONFIRMED",
           changedBy: batch.supplierId,
+          ttlHours: ttlHoursForSupplier(supplier),
         });
       }
       await prisma.productImportItem.update({
