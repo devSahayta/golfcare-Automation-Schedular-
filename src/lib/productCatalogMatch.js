@@ -110,6 +110,75 @@ function modelWords(titleTokens, stats, extraBrandWords) {
   });
 }
 
+// --- "Clearly a different product" rules (both matchers) ---
+//
+// Confirmed live on the Trinity Golf import (Dec 2026), where title overlap
+// alone matched:
+//   - across brands: Original Penguin "Heritage Stripe Polo" → Ben Hogan
+//     "Fine Line Stripe Polo"; Ben Hogan "Feeder Stripe 1/4 Zip" → a Greg
+//     Norman polo (marked it in stock for the wrong supplier);
+//   - different models: Iomic Sticky 1.8 / 2.3 → the Sticky 3.5 draft;
+//     PXG6 hybrid → PXG9 hybrid;
+//   - a replacement shaft → the full driver ("... [SHAFT ONLY]");
+//   - a men's glove → the Junior glove.
+// Each rule below only ever turns a match into "no match": the cost is an
+// occasional duplicate draft for staff to reject, never a lost product or
+// a stock update on the wrong product.
+
+// Vendors that aren't a real brand (a product filed under the shop's own
+// name) — no brand opinion either way.
+const PLACEHOLDER_BRANDS = new Set(["", "mystore", "assorted"]);
+function compactBrand(s) {
+  const c = String(s || "").toLowerCase().normalize("NFKD").replace(/[^a-z0-9]/g, "");
+  return c.endsWith("golf") && c.length > 4 ? c.slice(0, -4) : c;
+}
+function brandConflicts(brand, otherBrand) {
+  const a = compactBrand(brand);
+  const b = compactBrand(otherBrand);
+  if (PLACEHOLDER_BRANDS.has(a) || PLACEHOLDER_BRANDS.has(b)) return false;
+  return a !== b;
+}
+
+// Tokens carrying a digit — model numbers and specs: "1.8", "pxg6",
+// "qi10", "tm26", "10.5". Two titles conflict when both have some and
+// neither set contains the other ("Sticky 2.3" vs "Sticky 3.5"). One side
+// having none is no opinion ("TM19 Select Plus Stand Bag" vs the store's
+// "Select Plus Stand Bag").
+function modelNumbers(title) {
+  return new Set(String(title || "").toLowerCase().match(/[a-z]*\d+(?:[.,]\d+)*[a-z]*/g) || []);
+}
+function isSubset(a, b) {
+  for (const x of a) if (!b.has(x)) return false;
+  return true;
+}
+function modelNumbersConflict(titleA, titleB) {
+  const a = modelNumbers(titleA);
+  const b = modelNumbers(titleB);
+  if (a.size === 0 || b.size === 0) return false;
+  return !isSubset(a, b) && !isSubset(b, a);
+}
+
+// A word that changes what the product is when only one title has it.
+const ONE_SIDED_WORDS = [
+  ["shaft"],
+  ["junior", "juniors", "jr", "kids", "youth"],
+  ["women", "womens", "ladies", "lady", "wmns"],
+];
+function oneSidedWordConflict(tokensA, tokensB) {
+  return ONE_SIDED_WORDS.some((group) => {
+    const inA = group.some((w) => tokensA.has(w));
+    const inB = group.some((w) => tokensB.has(w));
+    return inA !== inB;
+  });
+}
+
+function titlesClearlyDiffer(titleA, titleB) {
+  return (
+    modelNumbersConflict(titleA, titleB) ||
+    oneSidedWordConflict(new Set(tokenize(titleA)), new Set(tokenize(titleB)))
+  );
+}
+
 async function findExistingCatalogMatch({ title, sku, variantOptions, brand }) {
   if (sku) {
     const bySku = await prisma.variant.findFirst({
@@ -146,6 +215,12 @@ async function findExistingCatalogMatch({ title, sku, variantOptions, brand }) {
 
   if (scored.length === 0) return null;
   if (scored.length > 1 && scored[1].score >= scored[0].score - 0.15) return null;
+  // Applied AFTER the tie check, to the winner only: these rules may turn a
+  // match into "no match", never promote a runner-up into one. (Filtering
+  // before the tie check made OJ "Burrows Polo" link to "Bullock Tour
+  // Polo" once a third, tied candidate was filtered out.)
+  if (brand && brandConflicts(brand, scored[0].product.vendor)) return null;
+  if (titlesClearlyDiffer(title, scored[0].product.title)) return null;
 
   const product = scored[0].product;
   if (product.Variant.length === 0) return null;
@@ -183,13 +258,52 @@ async function findExistingCatalogMatch({ title, sku, variantOptions, brand }) {
 // consistency rather than a third matching style — fetches all
 // PENDING/APPROVED rows (now indexed on approvalStatus) and scores in JS,
 // since rawPayload is a Json column with no efficient DB-side text search.
+// Pending drafts get one extra rule the catalog can't use: if EACH title
+// has a distinctive word the other lacks, they're two different products —
+// "Oscar Jacobson Austin Midlayer" vs "Oscar Jacobson Lockhart MidLayer",
+// "Base Layer Performance Earl 1/4 Zip" vs "Base Layer LS Midweight 1/4 Zip
+// Textured Layering". Store titles can't use it: they're long marketing
+// names ("Men's Bullock Tour Golf Polo T-shirt - White/Size-M") that always
+// have extra words against a supplier's short "OJ Bullock Polo". Draft
+// titles come from the same kind of supplier documents, so they line up.
+// Colour and brand words are ignored ("Baynes Padded Gilet-NAVY" is the
+// same product as "Oscar Jacobson Baynes Padded Gilet"), and a trailing
+// plural "s" too ("Womens" / "Women").
+const COLOUR_WORDS = new Set([
+  "black", "white", "navy", "blue", "red", "green", "grey", "gray", "pink", "orange",
+  "yellow", "purple", "brown", "khaki", "charcoal", "silver", "gold", "teal", "olive",
+  "sage", "burgundy", "maroon", "beige", "cream", "multi", "multicolor", "multicolour",
+  "blk", "bk", "wht", "wh", "nvy", "nv", "rd", "gry", "grn", "blu",
+]);
+const NON_DISTINCTIVE = new Set([
+  ...GENERIC_WORDS, "men", "mens", "women", "womens", "golf", "upgraded", "the", "and", "with",
+]);
+function stem(w) {
+  return w.length > 3 && w.endsWith("s") ? w.slice(0, -1) : w;
+}
+function distinctiveWords(title, brandWordSet) {
+  return new Set(
+    tokenize(title)
+      .filter((w) => !COLOUR_WORDS.has(w) && !NON_DISTINCTIVE.has(w) && !brandWordSet.has(w))
+      .map(stem),
+  );
+}
+function eachHasOwnWord(titleA, titleB, brandWordSet) {
+  const a = distinctiveWords(titleA, brandWordSet);
+  const b = distinctiveWords(titleB, brandWordSet);
+  const aOnly = [...a].some((w) => !b.has(w));
+  const bOnly = [...b].some((w) => !a.has(w));
+  return aOnly && bOnly;
+}
+
 /**
  * @param {object} input
  * @param {string} input.title
  * @param {string} [input.sku]
+ * @param {string} [input.brand] - the item's (normalized) brand
  * @returns {Promise<{draftId: string} | null>}
  */
-async function findPendingDraftMatch({ title, sku }) {
+async function findPendingDraftMatch({ title, sku, brand }) {
   const drafts = await prisma.productDraft.findMany({
     where: { approvalStatus: { in: ["PENDING", "APPROVED"] } },
     select: { id: true, rawPayload: true },
@@ -198,8 +312,14 @@ async function findPendingDraftMatch({ title, sku }) {
 
   if (sku) {
     const skuLower = sku.toLowerCase();
+    // Same article code isn't always the same product: a supplier's sheet
+    // can list a driver and its replacement shaft under one code
+    // ("M1405709 … Qi10 LS 9.0" and "M1405709 … [SHAFT ONLY]"). The
+    // brand / clearly-different rules apply to a SKU hit too.
     const bySku = drafts.find((d) => {
       const p = d.rawPayload || {};
+      if (brand && brandConflicts(brand, p.brand)) return false;
+      if (titlesClearlyDiffer(title, p.title || "")) return false;
       if ((p.sku || "").toLowerCase() === skuLower) return true;
       return (Array.isArray(p.variants) ? p.variants : []).some(
         (v) => (v.sku || "").toLowerCase() === skuLower,
@@ -219,6 +339,12 @@ async function findPendingDraftMatch({ title, sku }) {
     .filter((d) => {
       const skus = draftSkus(d.rawPayload || {});
       return !sku || skus.length === 0 || !skus.every((x) => skuConflicts(sku, x));
+    })
+    .filter((d) => !brand || !brandConflicts(brand, d.rawPayload?.brand))
+    .filter((d) => {
+      const draftTitle = d.rawPayload?.title || "";
+      const brandWordSet = new Set([...tokenize(brand), ...tokenize(d.rawPayload?.brand)]);
+      return !titlesClearlyDiffer(title, draftTitle) && !eachHasOwnWord(title, draftTitle, brandWordSet);
     })
     .map((d) => {
       const draftTitle = d.rawPayload?.title || "";

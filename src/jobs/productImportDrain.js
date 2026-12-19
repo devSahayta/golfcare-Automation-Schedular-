@@ -515,7 +515,7 @@ async function processItem(item, batch) {
     // unapproved, which findExistingCatalogMatch above can't see (no
     // Product/Variant row exists for it yet). Confirmed live: the same
     // item got drafted twice, a day apart, once via each flow.
-    const pendingMatch = await findPendingDraftMatch({ title: item.title, sku: variants[0]?.sku });
+    const pendingMatch = await findPendingDraftMatch({ title: item.title, sku: variants[0]?.sku, brand: item.brand });
     if (pendingMatch) {
       await prisma.productImportItem.update({
         where: { id: item.id },

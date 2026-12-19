@@ -40,6 +40,11 @@ const SHORTHAND = {
   cameron: "Scotty Cameron",
   g4: "G/FORE",
   sunmtn: "Sun Mountain",
+  // PXG's full company name — extraction sometimes expands "PXG" to it
+  // (confirmed live on the Trinity Golf import). "Parsons Xtreme Golf"
+  // compacts to "parsonsxtremegolf", looked up without the "golf" suffix.
+  parsonsxtreme: "PXG",
+  mcg: "MacGregor",
 };
 
 function compact(s) {
