@@ -310,6 +310,12 @@ async function findPendingDraftMatch({ title, sku, brand }) {
   });
   if (drafts.length === 0) return null;
 
+  // A draft's title can be tidied after creation (a sheet's "MWD-Qi10LS…
+  // 9.0/Rh" becoming "Qi10 LS Driver 9.0° RH"); the supplier's next sheet
+  // still says the raw line, so the original title, kept in
+  // rawPayload.originalTitle, counts as well.
+  const draftTitles = (p) => [p.title || "", p.originalTitle].filter((t) => typeof t === "string");
+
   if (sku) {
     const skuLower = sku.toLowerCase();
     // Same article code isn't always the same product: a supplier's sheet
@@ -319,7 +325,7 @@ async function findPendingDraftMatch({ title, sku, brand }) {
     const bySku = drafts.find((d) => {
       const p = d.rawPayload || {};
       if (brand && brandConflicts(brand, p.brand)) return false;
-      if (titlesClearlyDiffer(title, p.title || "")) return false;
+      if (draftTitles(p).every((t) => titlesClearlyDiffer(title, t))) return false;
       if ((p.sku || "").toLowerCase() === skuLower) return true;
       return (Array.isArray(p.variants) ? p.variants : []).some(
         (v) => (v.sku || "").toLowerCase() === skuLower,
@@ -341,16 +347,17 @@ async function findPendingDraftMatch({ title, sku, brand }) {
       return !sku || skus.length === 0 || !skus.every((x) => skuConflicts(sku, x));
     })
     .filter((d) => !brand || !brandConflicts(brand, d.rawPayload?.brand))
-    .filter((d) => {
-      const draftTitle = d.rawPayload?.title || "";
-      const brandWordSet = new Set([...tokenize(brand), ...tokenize(d.rawPayload?.brand)]);
-      return !titlesClearlyDiffer(title, draftTitle) && !eachHasOwnWord(title, draftTitle, brandWordSet);
-    })
     .map((d) => {
-      const draftTitle = d.rawPayload?.title || "";
-      const draftTokens = new Set(tokenize(draftTitle));
-      const overlap = titleTokens.filter((t) => draftTokens.has(t)).length;
-      return { draft: d, score: overlap / titleTokens.length };
+      // Best of the draft's current and original title.
+      const brandWordSet = new Set([...tokenize(brand), ...tokenize(d.rawPayload?.brand)]);
+      let score = -1;
+      for (const draftTitle of draftTitles(d.rawPayload || {})) {
+        if (titlesClearlyDiffer(title, draftTitle) || eachHasOwnWord(title, draftTitle, brandWordSet)) continue;
+        const draftTokens = new Set(tokenize(draftTitle));
+        const overlap = titleTokens.filter((t) => draftTokens.has(t)).length;
+        score = Math.max(score, overlap / titleTokens.length);
+      }
+      return { draft: d, score };
     })
     .filter((s) => s.score >= 0.6)
     .sort((a, b) => b.score - a.score);
