@@ -632,20 +632,29 @@ async function processItem(item, batch) {
     // positionally matched to `variants`, same guarantee the cost-sync
     // loop right below already relies on. Best-effort: a failed attach
     // here doesn't lose the draft, same posture as the cost-sync loop.
-    await Promise.all(
-      shopifyResult.variantResults.map(async (vr, i) => {
-        const resolvedImageUrl = variants[i]?.resolvedImageUrl;
-        if (!resolvedImageUrl) return;
+    // Sequential, with one retry: Shopify drops some of several image
+    // writes sent to the same product at once (a 7-colour bag kept only
+    // 4 photos when these ran in parallel; the same 3 attached fine one
+    // at a time).
+    for (const [i, vr] of shopifyResult.variantResults.entries()) {
+      const resolvedImageUrl = variants[i]?.resolvedImageUrl;
+      if (!resolvedImageUrl) continue;
+      for (let attempt = 1; attempt <= 2; attempt += 1) {
         try {
           await addVariantImage(shopifyResult.shopifyProductId, vr.shopifyVariantId, resolvedImageUrl);
+          break;
         } catch (err) {
+          if (attempt < 2) {
+            await new Promise((r) => setTimeout(r, 2000));
+            continue;
+          }
           console.error(
             `[job] productImportDrain: addVariantImage failed for variant ${vr.shopifyVariantId} on ${shopifyResult.shopifyProductId}:`,
             err.response?.data || err.message,
           );
         }
-      }),
-    );
+      }
+    }
 
     // One cost-price sync per real Shopify variant — margin/GST are the
     // batch's blanket rate, but each variant can have its own MRP (rare
