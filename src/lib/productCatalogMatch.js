@@ -296,14 +296,42 @@ function eachHasOwnWord(titleA, titleB, brandWordSet) {
   return aOnly && bOnly;
 }
 
+// Is this pending draft a different line of the supplier's range, although
+// one title is just a shorter version of the other? Confirmed live on the
+// Neeraj import (Dec 2026), where nine products were skipped as already
+// drafted: "Srixon Stand Bag" vs "Srixon Floral Stand Bag", "Volvik Condor
+// S3" vs "Condor S3 DL360", "Srixon Boston Bag" at Rs. 19000 vs the one at
+// Rs. 16000.
+//   - Same document: a supplier lists a product once, so two lines are two
+//     products unless they have the same words (colour included) AND price.
+//   - Another document: wording and prices both drift between price lists, so
+//     only a difference in BOTH means a different product.
+function isSeparateListing({ title, draftTitle, brandWordSet, prices, draftPrices, sameBatch }) {
+  const words = (t) => {
+    const w = distinctiveWords(t, brandWordSet);
+    if (sameBatch) for (const c of tokenize(t)) if (COLOUR_WORDS.has(c)) w.add(c);
+    return w;
+  };
+  const a = words(title);
+  const b = words(draftTitle);
+  const wordsDiffer = !isSubset(a, b) || !isSubset(b, a);
+  const known = prices.length > 0 && draftPrices.length > 0;
+  if (sameBatch) return wordsDiffer || (known && !prices.some((p) => draftPrices.includes(p)));
+  // Starting price, not "any price in common": a Rs. 25000 cart bag with a
+  // Rs. 26000 camo colour isn't the Rs. 26000 Premium Cart Bag.
+  return wordsDiffer && known && Math.min(...prices) !== Math.min(...draftPrices);
+}
+
 /**
  * @param {object} input
  * @param {string} input.title
  * @param {string} [input.sku]
  * @param {string} [input.brand] - the item's (normalized) brand
+ * @param {number[]} [input.prices] - the item's MRP(s)
+ * @param {Set<string>} [input.sameBatchDraftIds] - drafts created from this same document
  * @returns {Promise<{draftId: string} | null>}
  */
-async function findPendingDraftMatch({ title, sku, brand }) {
+async function findPendingDraftMatch({ title, sku, brand, prices = [], sameBatchDraftIds = new Set() }) {
   const drafts = await prisma.productDraft.findMany({
     where: { approvalStatus: { in: ["PENDING", "APPROVED"] } },
     select: { id: true, rawPayload: true },
@@ -350,9 +378,15 @@ async function findPendingDraftMatch({ title, sku, brand }) {
     .map((d) => {
       // Best of the draft's current and original title.
       const brandWordSet = new Set([...tokenize(brand), ...tokenize(d.rawPayload?.brand)]);
+      const p = d.rawPayload || {};
+      const draftPrices = [p.price, ...(Array.isArray(p.variants) ? p.variants.map((v) => v.mrp) : [])]
+        .map(Number)
+        .filter((n) => n > 0);
+      const sameBatch = sameBatchDraftIds.has(d.id);
       let score = -1;
       for (const draftTitle of draftTitles(d.rawPayload || {})) {
         if (titlesClearlyDiffer(title, draftTitle) || eachHasOwnWord(title, draftTitle, brandWordSet)) continue;
+        if (isSeparateListing({ title, draftTitle, brandWordSet, prices, draftPrices, sameBatch })) continue;
         const draftTokens = new Set(tokenize(draftTitle));
         const overlap = titleTokens.filter((t) => draftTokens.has(t)).length;
         score = Math.max(score, overlap / titleTokens.length);

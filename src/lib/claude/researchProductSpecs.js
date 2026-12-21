@@ -27,6 +27,7 @@
 
 const Anthropic = require("@anthropic-ai/sdk");
 const modelConfig = require("./modelConfig");
+const { stripResearchNotes } = require("../stripResearchNotes");
 
 const MODEL = modelConfig.RESEARCH_MODEL;
 
@@ -36,7 +37,7 @@ const BASE_INSTRUCTIONS = `You are a focused product-research assistant for a go
 
 Respond with ONLY a JSON object, no other text, no markdown code fences.`;
 
-const SPECS_RULES = `- specs: 2-4 sentences of prose (materials, construction, features) — never restate the brand, SKU, or size, those aren't needed here. null if you couldn't find real information.
+const SPECS_RULES = `- specs: 2-4 sentences of prose (materials, construction, features) — never restate the brand, SKU, or size, those aren't needed here. Write it for a shopper reading the product page: state facts directly. Never mention listings, retailers, sources, a catalog, or what you couldn't find or confirm. Leave out any detail you're unsure of, that sources disagree on, or that belongs to a different or merely related model (put such remarks in sourceNotes instead). null if you couldn't find real information.
 - sourceNotes: one short sentence citing where this came from.`;
 
 const IMAGE_URL_RULE = `Every image URL must be a real, direct image URL you actually saw via web_fetch (an og:image meta tag or a product image src) — never a product PAGE url, never a guessed or constructed url. Use null whenever you can't confirm one.`;
@@ -134,7 +135,7 @@ async function researchProductSpecs({ title, brand, needsImage = false, variantV
   const imageUrl = wantsAnyImage && typeof parsed.imageUrl === "string" && parsed.imageUrl.startsWith("http") ? parsed.imageUrl : null;
 
   return {
-    specs: parsed.specs || null,
+    specs: stripResearchNotes(parsed.specs),
     imageUrl,
     variantImages,
     sourceNotes: parsed.sourceNotes || (response.stop_reason === "refusal" ? "declined" : null),

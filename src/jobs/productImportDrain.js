@@ -473,6 +473,25 @@ async function processItem(item, batch) {
       if (catalogMatch?.variant) break;
     }
 
+    // Another line of this same document already linked to that product at a
+    // different price, so this line is something else the store doesn't have
+    // yet. Confirmed live: Daphne's "Tiger" hybrid cover (Rs. 3000) linked to
+    // the store's Tiger WOOD cover, right after the wood cover's own line
+    // (Rs. 4000), and never got listed.
+    const prices = variants.map((v) => Number(v.mrp)).filter((n) => n > 0);
+    if (catalogMatch?.variant) {
+      const siblings = await prisma.productImportItem.findMany({
+        where: {
+          batchId: item.batchId,
+          id: { not: item.id },
+          status: "LINKED_EXISTING",
+          resultMatchedProductId: catalogMatch.product.id,
+        },
+        select: { mrp: true },
+      });
+      if (siblings.length > 0 && siblings.every((s) => !prices.includes(Number(s.mrp)))) catalogMatch = null;
+    }
+
     if (catalogMatch?.variant) {
       let supplierProduct = await prisma.supplierProduct.findFirst({
         where: { supplierId: batch.supplierId, variantId: catalogMatch.variant.id },
@@ -520,7 +539,17 @@ async function processItem(item, batch) {
     // unapproved, which findExistingCatalogMatch above can't see (no
     // Product/Variant row exists for it yet). Confirmed live: the same
     // item got drafted twice, a day apart, once via each flow.
-    const pendingMatch = await findPendingDraftMatch({ title: item.title, sku: variants[0]?.sku, brand: item.brand });
+    const sameBatchDrafts = await prisma.productImportItem.findMany({
+      where: { batchId: item.batchId, status: "DRAFTED", resultProductDraftId: { not: null } },
+      select: { resultProductDraftId: true },
+    });
+    const pendingMatch = await findPendingDraftMatch({
+      title: item.title,
+      sku: variants[0]?.sku,
+      brand: item.brand,
+      prices,
+      sameBatchDraftIds: new Set(sameBatchDrafts.map((d) => d.resultProductDraftId)),
+    });
     if (pendingMatch) {
       await prisma.productImportItem.update({
         where: { id: item.id },
@@ -634,14 +663,24 @@ async function processItem(item, batch) {
     // here doesn't lose the draft, same posture as the cost-sync loop.
     // Sequential, with one retry: Shopify drops some of several image
     // writes sent to the same product at once (a 7-colour bag kept only
-    // 4 photos when these ran in parallel; the same 3 attached fine one
-    // at a time).
-    for (const [i, vr] of shopifyResult.variantResults.entries()) {
-      const resolvedImageUrl = variants[i]?.resolvedImageUrl;
-      if (!resolvedImageUrl) continue;
+    // 3 of its 7 colour photos when these ran in parallel; the rest
+    // attached fine one at a time).
+    // One write per distinct photo. The photo the product was created with
+    // (fallbackImageUrl) is usually a variant's own photo, so it's attached
+    // rather than uploaded again — uploading it again left nearly every
+    // draft showing its first photo twice.
+    const variantIdsByImage = new Map();
+    shopifyResult.variantResults.forEach((vr, i) => {
+      const url = variants[i]?.resolvedImageUrl;
+      if (!url) return;
+      if (!variantIdsByImage.has(url)) variantIdsByImage.set(url, []);
+      variantIdsByImage.get(url).push(vr.shopifyVariantId);
+    });
+    for (const [url, variantIds] of variantIdsByImage) {
+      const existingImageId = url === fallbackImageUrl ? shopifyResult.shopifyImageId : null;
       for (let attempt = 1; attempt <= 2; attempt += 1) {
         try {
-          await addVariantImage(shopifyResult.shopifyProductId, vr.shopifyVariantId, resolvedImageUrl);
+          await addVariantImage(shopifyResult.shopifyProductId, variantIds, url, existingImageId);
           break;
         } catch (err) {
           if (attempt < 2) {
@@ -649,7 +688,7 @@ async function processItem(item, batch) {
             continue;
           }
           console.error(
-            `[job] productImportDrain: addVariantImage failed for variant ${vr.shopifyVariantId} on ${shopifyResult.shopifyProductId}:`,
+            `[job] productImportDrain: addVariantImage failed for variant(s) ${variantIds.join(", ")} on ${shopifyResult.shopifyProductId}:`,
             err.response?.data || err.message,
           );
         }

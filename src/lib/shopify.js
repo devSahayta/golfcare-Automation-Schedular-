@@ -207,7 +207,7 @@ async function importAllProducts() {
  * @param {{value: string|null, sku: string|null, mrp: number}[]} input.variants - at least one entry
  * @param {string[]} [input.tags] - e.g. ["APPARELS", "Belts", "Adidas"] — joined into Shopify's
  *        comma-separated tags string (a plain string field on Shopify's REST product, not an array)
- * @returns {Promise<{shopifyProductId: string, variantResults: {shopifyVariantId: string, mrp: number}[], handle: string, imageIncluded: boolean}>}
+ * @returns {Promise<{shopifyProductId: string, variantResults: {shopifyVariantId: string, mrp: number}[], handle: string, imageIncluded: boolean, shopifyImageId: string|null}>}
  */
 async function createDraftProduct({
   title,
@@ -276,6 +276,9 @@ async function createDraftProduct({
     variantResults: product.variants.map((v) => ({ shopifyVariantId: String(v.id), mrp: Number(v.price) })),
     handle: product.handle,
     imageIncluded,
+    // The photo sent as `imageUrl`, so the caller can attach it to a variant
+    // instead of uploading the same photo a second time.
+    shopifyImageId: imageIncluded ? String(product.images[0].id) : null,
   };
 }
 
@@ -290,11 +293,12 @@ async function createDraftProduct({
 // logs-and-continues, same posture as the cost-sync loop right below it.
 /**
  * @param {string} shopifyProductId
- * @param {string} shopifyVariantId
+ * @param {string|string[]} shopifyVariantIds - every variant that uses this photo
  * @param {string} imageUrl
+ * @param {string|null} [existingImageId] - the product already has this photo: attach it, don't upload it again
  * @returns {Promise<{shopifyImageId: string}>}
  */
-async function addVariantImage(shopifyProductId, shopifyVariantId, imageUrl) {
+async function addVariantImage(shopifyProductId, shopifyVariantIds, imageUrl, existingImageId = null) {
   const accessToken = await getValidAccessToken();
   const client = axios.create({
     baseURL: `https://${process.env.SHOPIFY_SHOP_DOMAIN}/admin/api/${SHOPIFY_API_VERSION}`,
@@ -305,9 +309,14 @@ async function addVariantImage(shopifyProductId, shopifyVariantId, imageUrl) {
     timeout: 20000,
   });
 
-  const res = await client.post(`/products/${shopifyProductId}/images.json`, {
-    image: { src: imageUrl, variant_ids: [Number(shopifyVariantId)] },
-  });
+  const variantIds = [].concat(shopifyVariantIds).map(Number);
+  const res = existingImageId
+    ? await client.put(`/products/${shopifyProductId}/images/${existingImageId}.json`, {
+        image: { id: Number(existingImageId), variant_ids: variantIds },
+      })
+    : await client.post(`/products/${shopifyProductId}/images.json`, {
+        image: { src: imageUrl, variant_ids: variantIds },
+      });
   return { shopifyImageId: String(res.data.image.id) };
 }
 
