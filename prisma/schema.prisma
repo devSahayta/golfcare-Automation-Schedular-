@@ -729,6 +729,51 @@ model ProductImportItem {
 }
 
 /// This model contains row level security and requires additional setup for migrations. Visit https://pris.ly/d/row-level-security for more info.
+enum BulkApprovalStatus {
+  QUEUED
+  RUNNING
+  DONE
+  CANCELLED
+  FAILED
+}
+
+/// One dashboard "approve all" / "approve selected" run. The backend only
+/// creates the row (a snapshot of which PENDING drafts it covers); the
+/// scheduler's jobs/productBulkApprovalDrain.js does the slow part (publish
+/// on Shopify, sync locally, link the supplier) one draft at a time and
+/// writes progress here, so the dashboard can show it even after a reload
+/// or from another device. processedCount doubles as the resume cursor
+/// into draftIds after a scheduler restart. Only one QUEUED/RUNNING run at
+/// a time (enforced by the backend when creating it).
+/// This model contains row level security and requires additional setup for migrations. Visit https://pris.ly/d/row-level-security for more info.
+model ProductBulkApproval {
+  id              String             @id @default(dbgenerated("(gen_random_uuid())::text"))
+  status          BulkApprovalStatus @default(QUEUED)
+  requestedBy     String
+  // "ALL" (every pending draft matching imageFilter at the time) or "SELECTED"
+  scope           String
+  imageFilter     String?
+  draftIds        String[]           @default([])
+  totalCount      Int                @default(0)
+  processedCount  Int                @default(0)
+  approvedCount   Int                @default(0)
+  // Drafts someone else approved/rejected while the run was going.
+  skippedCount    Int                @default(0)
+  failedCount     Int                @default(0)
+  // [{ draftId, title, error }]
+  failures        Json               @default("[]")
+  cancelRequested Boolean            @default(false)
+  lastError       String?
+  heartbeatAt     DateTime?          @db.Timestamptz(6)
+  startedAt       DateTime?          @db.Timestamptz(6)
+  finishedAt      DateTime?          @db.Timestamptz(6)
+  // Staff closed the finished-run summary on the dashboard.
+  dismissedAt     DateTime?          @db.Timestamptz(6)
+  createdAt       DateTime           @default(now()) @db.Timestamptz(6)
+
+  @@index([status], map: "idx_productbulkapproval_status")
+}
+
 model SupplierCheck {
   id          String      @id @default(dbgenerated("(gen_random_uuid())::text"))
   supplierId  String

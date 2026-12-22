@@ -23,6 +23,9 @@ const {
   registerShopifySyncQueueDrainJob,
 } = require("./jobs/shopifySyncQueueDrain");
 const { registerProductImportDrainJob } = require("./jobs/productImportDrain");
+const {
+  registerProductBulkApprovalDrainJob,
+} = require("./jobs/productBulkApprovalDrain");
 
 const {
   registerCampaignImageCleanupJob,
@@ -52,6 +55,7 @@ registerApprovalTokenExpirySweepJob();
 registerShopifyReconciliationJob();
 registerShopifySyncQueueDrainJob();
 registerProductImportDrainJob();
+registerProductBulkApprovalDrainJob();
 registerCampaignImageCleanupJob();
 registerProductImportImageCleanupJob();
 registerBroadcastSchedulePollJob();

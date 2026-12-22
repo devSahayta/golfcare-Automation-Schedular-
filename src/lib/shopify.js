@@ -64,7 +64,10 @@ function computePriceRange(variants) {
   return { priceMin: Math.min(...prices), priceMax: Math.max(...prices) };
 }
 
-async function upsertProduct(product) {
+// createExtras: fields set only when the product row is first created
+// (productDraftApproval.js passes backend's classifyNewProduct() defaults);
+// the nightly reconciliation passes nothing, same as before.
+async function upsertProduct(product, { createExtras = {} } = {}) {
   const { priceMin, priceMax } = computePriceRange(product.variants);
 
   const savedProduct = await prisma.product.upsert({
@@ -87,6 +90,7 @@ async function upsertProduct(product) {
       priceMax,
       status: product.status,
       syncedAt: new Date(),
+      ...createExtras,
     },
     update: {
       handle: product.handle,
@@ -320,4 +324,4 @@ async function addVariantImage(shopifyProductId, shopifyVariantIds, imageUrl, ex
   return { shopifyImageId: String(res.data.image.id) };
 }
 
-module.exports = { importAllProducts, getValidAccessToken, createDraftProduct, addVariantImage };
+module.exports = { importAllProducts, getValidAccessToken, createDraftProduct, addVariantImage, upsertProduct };
